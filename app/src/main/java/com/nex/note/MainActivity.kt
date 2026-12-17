@@ -16,6 +16,7 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts.CreateDocument
+import androidx.activity.result.contract.ActivityResultContracts.OpenDocumentTree
 import androidx.activity.result.contract.ActivityResultContracts.OpenDocument
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
@@ -131,13 +132,14 @@ private fun Home(filter: Int, onFilter: (Int) -> Unit, open: (Long, Int) -> Unit
     var deleting by remember { mutableStateOf<JSONObject?>(null) }
     fun reload() { notes = Store.load(ctx).objects() }
 
-    val txt = rememberLauncherForActivityResult(CreateDocument("text/plain")) {
-        ctx.exportNotes(it, Store.load(ctx).objects(), false)
+    val txt = rememberLauncherForActivityResult(OpenDocumentTree()) {
+        ctx.exportFolder(it, Store.load(ctx).objects())
     }
     val zip = rememberLauncherForActivityResult(CreateDocument("application/zip")) {
-        ctx.exportNotes(it, Store.load(ctx).objects(), true)
+        ctx.exportZip(it, Store.load(ctx).objects())
     }
-    val pick = rememberLauncherForActivityResult(OpenDocument()) { if (it != null) { ctx.importNotes(it); reload() } }
+    val fromTxt = rememberLauncherForActivityResult(OpenDocumentTree()) { ctx.importFolder(it); reload() }
+    val fromZip = rememberLauncherForActivityResult(OpenDocument()) { ctx.importZip(it); reload() }
     val shown = notes.filter { (filter < 0 || it.optInt("type") == filter) && Store.plain(it).contains(query, true) }
         .sortedByDescending { it.optLong("time") }
     val dates = remember { SimpleDateFormat("dd/MM/yy h.mm a", Locale.US) }
@@ -154,9 +156,10 @@ private fun Home(filter: Int, onFilter: (Int) -> Unit, open: (Long, Int) -> Unit
                     grid = !grid
                     prefs.edit().putBoolean("grid", grid).apply()
                 },
-                "Ekspor semua (.txt)" to { txt.launch("NexNote-${System.currentTimeMillis()}.txt") },
+                "Ekspor semua (.txt ke folder)" to { txt.launch(null) },
                 "Ekspor semua (.zip)" to { zip.launch("NexNote-${System.currentTimeMillis()}.zip") },
-                "Impor (.txt / .zip)" to { pick.launch(arrayOf("text/plain", "application/zip", "application/octet-stream")) }))
+                "Impor TXT (dari folder)" to { fromTxt.launch(null) },
+                "Impor ZIP (pilih file)" to { fromZip.launch(arrayOf("application/zip", "application/x-zip-compressed", "application/octet-stream")) }))
         })
     }) { pad ->
         Column(Modifier.padding(pad).fillMaxSize()) {
@@ -218,9 +221,12 @@ private fun Editor(id: Long, newType: Int, close: () -> Unit) {
     val isNew = remember { !note.has("time") }
     val first = remember {
         if (!isNew) Store.title(note).take(60)
-        else "Note " + ((Store.load(ctx).objects().mapNotNull {
-            Regex("Note (\\d{1,6})").matchEntire(it.optString("title"))?.groupValues?.get(1)?.toInt()
-        }.maxOrNull() ?: 0) + 1)
+        else {
+            val used = Store.load(ctx).objects().mapNotNull {
+                Regex("Note (\\d{1,6})").matchEntire(it.optString("title"))?.groupValues?.get(1)?.toInt()
+            }.maxOrNull() ?: 0
+            "Note " + (maxOf(used, ctx.getSharedPreferences("ui", Context.MODE_PRIVATE).getInt("last", 0)) + 1)
+        }
     }
     var title by remember { mutableStateOf(TextFieldValue(first, TextRange(0, if (isNew) first.length else 0))) }
     val titleFocus = remember { FocusRequester() }
@@ -244,22 +250,24 @@ private fun Editor(id: Long, newType: Int, close: () -> Unit) {
         rows.filter { it.text.isNotEmpty() }.forEach { a.put(JSONObject().put("t", it.text).put("d", it.done)) }
         return o.put("items", a)
     }
-    var before by remember { mutableStateOf(snapshot().toString()) }
+    var before by remember { mutableStateOf(if (isNew) "" else snapshot().toString()) }
     fun save() {
         val now = snapshot()
         if (deleted || now.toString() == before) return
         now.keys().forEach { note.put(it, now.get(it)) }
         Store.put(ctx, note.put("time", System.currentTimeMillis()))
         before = now.toString()
+        if (isNew) ctx.getSharedPreferences("ui", Context.MODE_PRIVATE).edit()
+            .putInt("last", first.removePrefix("Note ").toInt()).apply()
     }
     fun leave() { save(); close() }
     fun add(at: Int) { val item = Item(seq++, "", false); rows.add(at, item); focus = item.key }
     fun current() = Store.plain(snapshot())
-    val txt = rememberLauncherForActivityResult(CreateDocument("text/plain")) {
-        ctx.exportNotes(it, listOf(snapshot()), false)
+    val txt = rememberLauncherForActivityResult(OpenDocumentTree()) {
+        ctx.exportFolder(it, listOf(snapshot()))
     }
     val zip = rememberLauncherForActivityResult(CreateDocument("application/zip")) {
-        ctx.exportNotes(it, listOf(snapshot()), true)
+        ctx.exportZip(it, listOf(snapshot()))
     }
     LifecycleEventEffect(Lifecycle.Event.ON_PAUSE) { save() }
     BackHandler { leave() }
@@ -267,7 +275,7 @@ private fun Editor(id: Long, newType: Int, close: () -> Unit) {
     val entries = mutableListOf<Pair<String, () -> Unit>>("Salin teks" to {
         ctx.getSystemService(ClipboardManager::class.java).setPrimaryClip(ClipData.newPlainText("Nex Note", current()))
     })
-    entries.add("Ekspor catatan (.txt)" to { txt.launch(safeName(title.text) + ".txt") })
+    entries.add("Ekspor catatan (.txt)" to { txt.launch(null) })
     entries.add("Ekspor catatan (.zip)" to { zip.launch(safeName(title.text) + ".zip") })
     if (type == DURABLE) entries.add("Ulangi centang" to { rows.forEach { it.done = false } })
     if (type == CHECK) entries.add("Buang yang selesai" to { rows.removeAll { it.done }; Unit })
