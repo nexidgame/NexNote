@@ -9,7 +9,6 @@ import android.content.Intent
 import android.graphics.Color as AColor
 import android.net.Uri
 import android.os.Bundle
-import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
 import androidx.activity.compose.BackHandler
@@ -28,6 +27,11 @@ import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.text.selection.LocalTextSelectionColors
+import androidx.compose.foundation.text.selection.TextSelectionColors
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.text.TextRange
+import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -72,7 +76,7 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         val scheme = lightColorScheme(primary = Blue, onPrimary = Color.White, background = Color.White,
             surface = Color.White, onSurface = Ink, surfaceContainer = Color.White, surfaceContainerHigh = Color.White,
-            primaryContainer = Soft, secondaryContainer = Soft)
+            primaryContainer = Soft, surfaceContainerHighest = Soft, secondaryContainer = Soft)
         setContent {
             MaterialTheme(colorScheme = scheme) {
                 var editing by rememberSaveable { mutableStateOf<Long?>(null) }
@@ -115,44 +119,6 @@ private fun Confirm(onDismiss: () -> Unit, onDelete: () -> Unit) = AlertDialog(
 private fun Context.share(text: String) = startActivity(Intent.createChooser(
     Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, text), "Kirim"))
 
-private fun Context.toast(s: String) = Toast.makeText(this, s, Toast.LENGTH_LONG).show()
-
-private fun Context.export(uri: Uri?, json: Boolean) {
-    if (uri == null) return
-    try {
-        val a = Store.load(this)
-        val s = if (json) a.toString(2) else a.objects().joinToString("\n----------\n") { Store.plain(it) }
-        contentResolver.openOutputStream(uri, "wt")!!.use { it.write(s.toByteArray()) }
-        toast("Ekspor selesai")
-    } catch (e: Exception) {
-        toast("Gagal menulis file")
-    }
-}
-
-private fun Context.importNotes(uri: Uri) {
-    try {
-        val s = contentResolver.openInputStream(uri)!!.use { it.reader().readText() }.removePrefix("\uFEFF")
-        val all = Store.load(this)
-        val t = s.trim()
-        var count = 0
-        if (t.startsWith("[") && !t.startsWith("[ ]") && !t.startsWith("[x]")) {
-            for (n in JSONArray(t).objects()) {
-                val at = Store.find(all, n.getLong("id"))
-                if (at < 0) { all.put(n); count++ }
-                else if (n.optLong("time") > all.getJSONObject(at).optLong("time")) { all.put(at, n); count++ }
-            }
-        } else {
-            val now = System.currentTimeMillis()
-            all.put(JSONObject().put("id", now).put("time", now).put("type", TEXT).put("title", "").put("body", s))
-            count = 1
-        }
-        Store.save(this, all)
-        toast("$count catatan diimpor")
-    } catch (e: Exception) {
-        toast("Gagal: file tidak bisa dibaca")
-    }
-}
-
 @Composable
 private fun Home(filter: Int, onFilter: (Int) -> Unit, open: (Long, Int) -> Unit) {
     val ctx = LocalContext.current
@@ -165,8 +131,12 @@ private fun Home(filter: Int, onFilter: (Int) -> Unit, open: (Long, Int) -> Unit
     var deleting by remember { mutableStateOf<JSONObject?>(null) }
     fun reload() { notes = Store.load(ctx).objects() }
 
-    val json = rememberLauncherForActivityResult(CreateDocument("application/json")) { ctx.export(it, true) }
-    val txt = rememberLauncherForActivityResult(CreateDocument("text/plain")) { ctx.export(it, false) }
+    val txt = rememberLauncherForActivityResult(CreateDocument("text/plain")) {
+        ctx.exportNotes(it, Store.load(ctx).objects(), false)
+    }
+    val zip = rememberLauncherForActivityResult(CreateDocument("application/zip")) {
+        ctx.exportNotes(it, Store.load(ctx).objects(), true)
+    }
     val pick = rememberLauncherForActivityResult(OpenDocument()) { if (it != null) { ctx.importNotes(it); reload() } }
     val shown = notes.filter { (filter < 0 || it.optInt("type") == filter) && Store.plain(it).contains(query, true) }
         .sortedByDescending { it.optLong("time") }
@@ -184,9 +154,9 @@ private fun Home(filter: Int, onFilter: (Int) -> Unit, open: (Long, Int) -> Unit
                     grid = !grid
                     prefs.edit().putBoolean("grid", grid).apply()
                 },
-                "Ekspor backup (.json)" to { json.launch("NexNote-${System.currentTimeMillis()}.json") },
-                "Ekspor teks (.txt)" to { txt.launch("NexNote-${System.currentTimeMillis()}.txt") },
-                "Impor (.json / .txt)" to { pick.launch(arrayOf("*/*")) }))
+                "Ekspor semua (.txt)" to { txt.launch("NexNote-${System.currentTimeMillis()}.txt") },
+                "Ekspor semua (.zip)" to { zip.launch("NexNote-${System.currentTimeMillis()}.zip") },
+                "Impor (.txt / .zip)" to { pick.launch(arrayOf("text/plain", "application/zip", "application/octet-stream")) }))
         })
     }) { pad ->
         Column(Modifier.padding(pad).fillMaxSize()) {
@@ -245,8 +215,16 @@ private fun Editor(id: Long, newType: Int, close: () -> Unit) {
         if (i >= 0) a.getJSONObject(i) else JSONObject().put("id", id).put("type", newType)
     }
     val type = note.optInt("type")
-    var title by remember { mutableStateOf(note.optString("title")) }
-    var body by remember { mutableStateOf(if (type == TEXT) Store.plain(note) else "") }
+    val isNew = remember { !note.has("time") }
+    val first = remember {
+        if (!isNew) Store.title(note).take(60)
+        else "Note " + ((Store.load(ctx).objects().mapNotNull {
+            Regex("Note (\\d{1,6})").matchEntire(it.optString("title"))?.groupValues?.get(1)?.toInt()
+        }.maxOrNull() ?: 0) + 1)
+    }
+    var title by remember { mutableStateOf(TextFieldValue(first, TextRange(0, if (isNew) first.length else 0))) }
+    val titleFocus = remember { FocusRequester() }
+    var body by remember { mutableStateOf(note.optString("body")) }
     var seq by remember { mutableLongStateOf(0L) }
     val rows = remember {
         val list = mutableStateListOf<Item>()
@@ -260,7 +238,7 @@ private fun Editor(id: Long, newType: Int, close: () -> Unit) {
     var info by remember { mutableStateOf(false) }
 
     fun snapshot(): JSONObject {
-        val o = JSONObject().put("type", type).put("title", if (type == TEXT) "" else title)
+        val o = JSONObject().put("type", type).put("title", title.text.ifBlank { first })
         if (type == TEXT) return o.put("body", body)
         val a = JSONArray()
         rows.filter { it.text.isNotEmpty() }.forEach { a.put(JSONObject().put("t", it.text).put("d", it.done)) }
@@ -277,18 +255,33 @@ private fun Editor(id: Long, newType: Int, close: () -> Unit) {
     fun leave() { save(); close() }
     fun add(at: Int) { val item = Item(seq++, "", false); rows.add(at, item); focus = item.key }
     fun current() = Store.plain(snapshot())
+    val txt = rememberLauncherForActivityResult(CreateDocument("text/plain")) {
+        ctx.exportNotes(it, listOf(snapshot()), false)
+    }
+    val zip = rememberLauncherForActivityResult(CreateDocument("application/zip")) {
+        ctx.exportNotes(it, listOf(snapshot()), true)
+    }
     LifecycleEventEffect(Lifecycle.Event.ON_PAUSE) { save() }
     BackHandler { leave() }
 
     val entries = mutableListOf<Pair<String, () -> Unit>>("Salin teks" to {
         ctx.getSystemService(ClipboardManager::class.java).setPrimaryClip(ClipData.newPlainText("Nex Note", current()))
     })
+    entries.add("Ekspor catatan (.txt)" to { txt.launch(safeName(title.text) + ".txt") })
+    entries.add("Ekspor catatan (.zip)" to { zip.launch(safeName(title.text) + ".zip") })
     if (type == DURABLE) entries.add("Ulangi centang" to { rows.forEach { it.done = false } })
     if (type == CHECK) entries.add("Buang yang selesai" to { rows.removeAll { it.done }; Unit })
 
     Scaffold(topBar = {
-        val head = (if (type == TEXT) body else title).trim().substringBefore('\n').ifEmpty { "Catatan baru" }
-        TopAppBar(title = { Text(head, maxLines = 1, overflow = TextOverflow.Ellipsis) }, colors = barColors(),
+        TopAppBar(title = {
+            val colors = TextSelectionColors(Color.White, Color.White.copy(alpha = 0.35f))
+            CompositionLocalProvider(LocalTextSelectionColors provides colors) {
+                BasicTextField(title, { title = it }, Modifier.fillMaxWidth().focusRequester(titleFocus),
+                    singleLine = true, textStyle = TextStyle(color = Color.White, fontSize = 20.sp),
+                    cursorBrush = SolidColor(Color.White))
+            }
+            LaunchedEffect(Unit) { if (isNew) titleFocus.requestFocus() }
+        }, colors = barColors(),
             navigationIcon = { Act(R.drawable.i_back, "Kembali") { leave() } },
             actions = {
                 Act(R.drawable.i_trash, "Hapus") { asking = true }
@@ -319,7 +312,6 @@ private fun Editor(id: Long, newType: Int, close: () -> Unit) {
                     })
             }
         } else Column(area) {
-            TextField(title, { title = it }, Modifier.fillMaxWidth(), singleLine = true, placeholder = { Text("Judul") })
             Text("${rows.count { it.done }} dari ${rows.size} selesai", Modifier.padding(14.dp, 6.dp), color = Sub)
             LazyColumn(Modifier.weight(1f)) {
                 itemsIndexed(rows, key = { _, it -> it.key }) { i, item ->
