@@ -229,10 +229,11 @@ private fun Editor(id: Long, newType: Int, close: () -> Unit) {
     val first = remember {
         if (!isNew) Store.title(note).take(60)
         else {
-            val used = Store.load(ctx).objects().mapNotNull {
-                Regex("Note (\\d{1,6})").matchEntire(it.optString("title"))?.groupValues?.get(1)?.toInt()
-            }.maxOrNull() ?: 0
-            "Note " + (maxOf(used, ctx.getSharedPreferences("ui", Context.MODE_PRIVATE).getInt("last", 0)) + 1)
+            val notes = Store.load(ctx).objects()
+            val names = notes.map { it.optString("title") }.toSet()
+            var n = notes.size + 1
+            while ("Note $n" in names) n++
+            "Note $n"
         }
     }
     var title by remember { mutableStateOf(TextFieldValue(first, TextRange(0, if (isNew) first.length else 0))) }
@@ -264,8 +265,6 @@ private fun Editor(id: Long, newType: Int, close: () -> Unit) {
         now.keys().forEach { note.put(it, now.get(it)) }
         Store.put(ctx, note.put("time", System.currentTimeMillis()))
         before = now.toString()
-        if (isNew) ctx.getSharedPreferences("ui", Context.MODE_PRIVATE).edit()
-            .putInt("last", first.removePrefix("Note ").toInt()).apply()
     }
     fun leave() { save(); close() }
     fun add(at: Int) { val item = Item(seq++, "", false); rows.add(at, item); focus = item.key }
