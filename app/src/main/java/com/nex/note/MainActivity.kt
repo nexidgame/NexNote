@@ -46,7 +46,14 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.input.OffsetMapping
+import androidx.compose.ui.text.input.TransformedText
+import androidx.compose.ui.text.input.VisualTransformation
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.style.LineHeightStyle
@@ -230,7 +237,7 @@ private fun Editor(id: Long, newType: Int, close: () -> Unit) {
     }
     var title by remember { mutableStateOf(TextFieldValue(first, TextRange(0, if (isNew) first.length else 0))) }
     val titleFocus = remember { FocusRequester() }
-    var body by remember { mutableStateOf(note.optString("body")) }
+    var body by remember { mutableStateOf(TextFieldValue(note.optString("body"))) }
     var seq by remember { mutableLongStateOf(0L) }
     val rows = remember {
         val list = mutableStateListOf<Item>()
@@ -245,7 +252,7 @@ private fun Editor(id: Long, newType: Int, close: () -> Unit) {
 
     fun snapshot(): JSONObject {
         val o = JSONObject().put("type", type).put("title", title.text.ifBlank { first })
-        if (type == TEXT) return o.put("body", body)
+        if (type == TEXT) return o.put("body", body.text)
         val a = JSONArray()
         rows.filter { it.text.isNotEmpty() }.forEach { a.put(JSONObject().put("t", it.text).put("d", it.done)) }
         return o.put("items", a)
@@ -263,24 +270,70 @@ private fun Editor(id: Long, newType: Int, close: () -> Unit) {
     fun leave() { save(); close() }
     fun add(at: Int) { val item = Item(seq++, "", false); rows.add(at, item); focus = item.key }
     fun current() = Store.plain(snapshot())
-    val txt = rememberLauncherForActivityResult(OpenDocumentTree()) {
-        ctx.exportFolder(it, listOf(snapshot()))
-    }
-    val zip = rememberLauncherForActivityResult(CreateDocument("application/zip")) {
-        ctx.exportZip(it, listOf(snapshot()))
-    }
     LifecycleEventEffect(Lifecycle.Event.ON_PAUSE) { save() }
     BackHandler { leave() }
 
-    val entries = mutableListOf<Pair<String, () -> Unit>>("Salin teks" to {
-        ctx.getSystemService(ClipboardManager::class.java).setPrimaryClip(ClipData.newPlainText("Nex Note", current()))
-    })
-    entries.add("Ekspor catatan (.txt)" to { txt.launch(null) })
-    entries.add("Ekspor catatan (.zip)" to { zip.launch(safeName(title.text) + ".zip") })
+    var finding by rememberSaveable { mutableStateOf(false) }
+    var query by rememberSaveable { mutableStateOf("") }
+    var cur by remember { mutableIntStateOf(0) }
+    var askRevert by remember { mutableStateOf(false) }
+    var layout by remember { mutableStateOf<TextLayoutResult?>(null) }
+    val scroll = rememberScrollState()
+    val listState = rememberLazyListState()
+    BackHandler(finding) { finding = false; query = "" }
+
+    fun applySaved() {
+        val o = if (before.isEmpty()) null else JSONObject(before)
+        title = TextFieldValue(o?.optString("title") ?: first)
+        body = TextFieldValue(o?.optString("body") ?: "")
+        rows.clear()
+        o?.optJSONArray("items")?.objects()?.forEach { rows.add(Item(seq++, it.optString("t"), it.optBoolean("d"))) }
+        if (type != TEXT && rows.isEmpty()) rows.add(Item(seq++, "", false))
+    }
+
+    val hits: List<Int> = when {
+        !finding || query.isEmpty() -> emptyList()
+        type == TEXT -> Regex(Regex.escape(query), RegexOption.IGNORE_CASE).findAll(body.text).map { it.range.first }.toList()
+        else -> rows.indices.filter { rows[it].text.contains(query, true) }
+    }
+    val at = if (hits.isEmpty()) -1 else cur.coerceIn(0, hits.size - 1)
+    fun step(d: Int) { if (hits.isNotEmpty()) cur = (at + d + hits.size) % hits.size }
+    LaunchedEffect(at, query, finding) {
+        if (at < 0) return@LaunchedEffect
+        if (type == TEXT) layout?.let { scroll.animateScrollTo(it.getLineTop(it.getLineForOffset(hits[at])).toInt()) }
+        else listState.animateScrollToItem(hits[at])
+    }
+    val transform = remember(query, at, hits) {
+        if (hits.isEmpty() || type != TEXT) VisualTransformation.None
+        else VisualTransformation { t ->
+            TransformedText(buildAnnotatedString {
+                append(t)
+                hits.forEachIndexed { i, st ->
+                    addStyle(SpanStyle(background = if (i == at) Color(0xFFFFE082) else Soft), st, st + query.length)
+                }
+            }, OffsetMapping.Identity)
+        }
+    }
+
+    /* Menu titik tiga: Revert dan Search (checklist punya satu aksi tambahan). */
+    val entries = mutableListOf<Pair<String, () -> Unit>>("Kembalikan" to { askRevert = true }, "Cari" to { finding = true })
     if (type == DURABLE) entries.add("Ulangi centang" to { rows.forEach { it.done = false } })
     if (type == CHECK) entries.add("Buang yang selesai" to { rows.removeAll { it.done }; Unit })
 
-    Scaffold(topBar = {
+    Scaffold(bottomBar = {
+        if (finding) {
+            val focus = remember { FocusRequester() }
+            Row(Modifier.fillMaxWidth().background(Soft).windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Bottom))
+                .padding(horizontal = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+                TextField(query, { query = it; cur = 0 }, Modifier.weight(1f).focusRequester(focus), singleLine = true,
+                    placeholder = { Text("Ketik untuk mencari…") })
+                Text(if (hits.isEmpty()) "0" else "${at + 1}/${hits.size}", color = Sub)
+                Act(R.drawable.i_down, "Berikutnya") { step(1) }
+                Act(R.drawable.i_up, "Sebelumnya") { step(-1) }
+            }
+            LaunchedEffect(Unit) { focus.requestFocus() }
+        }
+    }, topBar = {
         TopAppBar(title = {
             val colors = TextSelectionColors(Color.White, Color.White.copy(alpha = 0.35f))
             CompositionLocalProvider(LocalTextSelectionColors provides colors) {
@@ -305,10 +358,11 @@ private fun Editor(id: Long, newType: Int, close: () -> Unit) {
             BoxWithConstraints(area) {
                 val height = maxHeight
                 BasicTextField(body, { body = it },
-                    Modifier.fillMaxWidth().verticalScroll(rememberScrollState()),
+                    Modifier.fillMaxWidth().verticalScroll(scroll),
                     textStyle = TextStyle(color = Ink, fontSize = 18.sp, lineHeight = line,
                         lineHeightStyle = LineHeightStyle(LineHeightStyle.Alignment.Center, LineHeightStyle.Trim.None)),
                     keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Sentences),
+                    visualTransformation = transform, onTextLayout = { layout = it },
                     decorationBox = { field ->
                         Box(Modifier.fillMaxWidth().heightIn(min = height).drawBehind {
                             var y = step
@@ -321,10 +375,10 @@ private fun Editor(id: Long, newType: Int, close: () -> Unit) {
             }
         } else Column(area) {
             Text("${rows.count { it.done }} dari ${rows.size} selesai", Modifier.padding(14.dp, 6.dp), color = Sub)
-            LazyColumn(Modifier.weight(1f)) {
+            LazyColumn(Modifier.weight(1f), listState) {
                 itemsIndexed(rows, key = { _, it -> it.key }) { i, item ->
                     val requester = remember { FocusRequester() }
-                    Row(Modifier.animateItem(), verticalAlignment = Alignment.CenterVertically) {
+                    Row(Modifier.animateItem().background(if (i == hits.getOrNull(at)) Soft else Color.Transparent), verticalAlignment = Alignment.CenterVertically) {
                         Checkbox(item.done, { item.done = it })
                         BasicTextField(item.text, { item.text = it },
                             Modifier.weight(1f).focusRequester(requester),
@@ -342,6 +396,10 @@ private fun Editor(id: Long, newType: Int, close: () -> Unit) {
             FilledTonalButton({ add(rows.size) }, Modifier.fillMaxWidth().padding(12.dp)) { Text("+ Tambah item") }
         }
     }
+    if (askRevert) AlertDialog(onDismissRequest = { askRevert = false },
+        text = { Text("Kembalikan catatan ini ke kondisi terakhir yang tersimpan?") },
+        confirmButton = { TextButton({ askRevert = false; applySaved() }) { Text("Kembalikan") } },
+        dismissButton = { TextButton({ askRevert = false }) { Text("Batal") } })
     if (asking) Confirm({ asking = false }) { deleted = true; Store.delete(ctx, id); close() }
     if (info) {
         val f = DateFormat.getDateTimeInstance()
