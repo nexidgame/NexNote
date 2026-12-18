@@ -6,7 +6,7 @@ def ks = System.getenv('KEYSTORE_FILE')
 android {
     namespace 'com.nex.note'
     compileSdk 37
-    defaultConfig { applicationId 'com.nex.note'; minSdk 30; targetSdk 36; versionCode 10; versionName '2.5.2' }
+    defaultConfig { applicationId 'com.nex.note'; minSdk 30; targetSdk 36; versionCode 11; versionName '2.5.3' }
     signingConfigs {
         if (ks) release {
             storeFile file(ks); storePassword System.getenv('KEYSTORE_PASSWORD')

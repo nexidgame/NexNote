@@ -353,7 +353,8 @@ private fun Editor(id: Long, newType: Int, close: () -> Unit) {
         val area = Modifier.padding(pad).consumeWindowInsets(pad).imePadding().fillMaxSize()
         if (type == TEXT) {
             val line = 28.sp
-            val step = with(LocalDensity.current) { line.toPx() }
+            val dens = LocalDensity.current
+            val step = with(dens) { line.toPx() }
             BoxWithConstraints(area) {
                 val height = maxHeight
                 BasicTextField(body, { body = it },
@@ -363,14 +364,18 @@ private fun Editor(id: Long, newType: Int, close: () -> Unit) {
                     keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Sentences),
                     visualTransformation = transform, onTextLayout = { layout = it },
                     decorationBox = { field ->
+                        /* Baris pertama diberi ruang atas supaya tingginya sama dengan baris lain,
+                           dan garis digambar nempel di dasar huruf. */
+                        val gap = with(dens) { 1.dp.toPx() }
+                        val base = layout?.getLineBaseline(0) ?: 0f
+                        val top = if (layout == null) 0f else (step - base - gap).coerceAtLeast(0f)
                         Box(Modifier.fillMaxWidth().heightIn(min = height).drawBehind {
-                            /* Garis tepat di bawah dasar huruf baris pertama, lalu tiap satu tinggi baris. */
-                            var y = (layout?.getLineBaseline(0) ?: (step * 0.78f)) + 3.dp.toPx()
+                            var y = top + base + gap
                             while (y < size.height) {
                                 drawLine(Line, Offset(8.dp.toPx(), y), Offset(size.width - 8.dp.toPx(), y), 1.dp.toPx())
                                 y += step
                             }
-                        }.padding(horizontal = 10.dp)) { field() }
+                        }.padding(start = 10.dp, end = 10.dp, top = with(dens) { top.toDp() })) { field() }
                     })
             }
         } else Column(area) {
