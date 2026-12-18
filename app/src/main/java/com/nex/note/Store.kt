@@ -62,5 +62,16 @@ object Store {
         return head + "\n" + rows.joinToString("\n") { (if (it.optBoolean("d")) "[x] " else "[ ] ") + it.optString("t") }
     }
 
+    /* Cuplikan isi untuk kartu grid: teks tanpa baris judul, atau daftar item checklist. */
+    fun preview(n: JSONObject): String {
+        if (n.optInt("type") == TEXT) {
+            val lines = n.optString("body").lines()
+            return (if (n.optString("title").isNotEmpty()) lines else lines.drop(1))
+                .filter { it.isNotBlank() }.joinToString("\n") { it.trim() }
+        }
+        return n.optJSONArray("items")?.objects().orEmpty()
+            .joinToString("\n") { (if (it.optBoolean("d")) "\u2611 " else "\u2610 ") + it.optString("t") }
+    }
+
     fun title(n: JSONObject) = plain(n).trim().substringBefore('\n').ifEmpty { "Tanpa judul" }
 }

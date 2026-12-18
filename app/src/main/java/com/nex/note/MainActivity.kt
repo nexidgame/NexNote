@@ -49,6 +49,7 @@ import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.input.OffsetMapping
 import androidx.compose.ui.text.input.TransformedText
@@ -184,15 +185,23 @@ private fun Home(filter: Int, onFilter: (Int) -> Unit, open: (Long, Int) -> Unit
                         .then(if (grid) Modifier.border(1.dp, Line, MaterialTheme.shapes.medium) else Modifier)
                         .combinedClickable(onClick = { open(n.getLong("id"), n.optInt("type")) },
                             onLongClick = { selected = n })) {
-                        Row(Modifier.padding(if (grid) 10.dp else 14.dp)) {
-                            Icon(painterResource(R.drawable.i_note), null,
-                                Modifier.size(if (grid) 22.dp else 38.dp), tint = Blue)
-                            Column(Modifier.padding(start = if (grid) 8.dp else 14.dp)) {
-                                Text(Store.title(n), fontSize = if (grid) 15.sp else 19.sp,
-                                    minLines = if (grid) 4 else 1, maxLines = if (grid) 4 else 1,
-                                    overflow = TextOverflow.Ellipsis)
-                                Text(dates.format(Date(n.optLong("time"))), Modifier.fillMaxWidth().padding(top = 8.dp),
-                                    color = Sub, fontSize = if (grid) 11.sp else 13.sp, textAlign = TextAlign.End)
+                        val date = dates.format(Date(n.optLong("time")))
+                        if (grid) Column(Modifier.padding(10.dp)) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Icon(painterResource(R.drawable.i_note), null, Modifier.size(20.dp), tint = Blue)
+                                Text(Store.title(n), Modifier.padding(start = 8.dp), fontSize = 15.sp,
+                                    fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            }
+                            Text(Store.preview(n), Modifier.padding(top = 6.dp), color = Sub, fontSize = 13.sp,
+                                lineHeight = 18.sp, minLines = 4, maxLines = 4, overflow = TextOverflow.Ellipsis)
+                            Text(date, Modifier.fillMaxWidth().padding(top = 6.dp), color = Sub, fontSize = 11.sp,
+                                textAlign = TextAlign.End)
+                        } else Row(Modifier.padding(14.dp)) {
+                            Icon(painterResource(R.drawable.i_note), null, Modifier.size(38.dp), tint = Blue)
+                            Column(Modifier.padding(start = 14.dp)) {
+                                Text(Store.title(n), fontSize = 19.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                Text(date, Modifier.fillMaxWidth().padding(top = 8.dp), color = Sub, fontSize = 13.sp,
+                                    textAlign = TextAlign.End)
                             }
                         }
                         if (!grid) HorizontalDivider(color = Line)
