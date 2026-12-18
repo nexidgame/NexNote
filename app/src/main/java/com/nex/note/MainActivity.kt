@@ -364,7 +364,8 @@ private fun Editor(id: Long, newType: Int, close: () -> Unit) {
                     visualTransformation = transform, onTextLayout = { layout = it },
                     decorationBox = { field ->
                         Box(Modifier.fillMaxWidth().heightIn(min = height).drawBehind {
-                            var y = step
+                            /* Garis tepat di bawah dasar huruf baris pertama, lalu tiap satu tinggi baris. */
+                            var y = (layout?.getLineBaseline(0) ?: (step * 0.78f)) + 3.dp.toPx()
                             while (y < size.height) {
                                 drawLine(Line, Offset(8.dp.toPx(), y), Offset(size.width - 8.dp.toPx(), y), 1.dp.toPx())
                                 y += step
