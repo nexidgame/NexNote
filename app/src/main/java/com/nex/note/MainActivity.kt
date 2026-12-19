@@ -19,7 +19,9 @@ import androidx.activity.result.contract.ActivityResultContracts.CreateDocument
 import androidx.activity.result.contract.ActivityResultContracts.OpenDocumentTree
 import androidx.activity.result.contract.ActivityResultContracts.OpenDocument
 import androidx.compose.foundation.*
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.layout.*
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.grid.GridCells
@@ -138,6 +140,8 @@ private fun Home(filter: Int, onFilter: (Int) -> Unit, open: (Long, Int) -> Unit
     var searching by rememberSaveable { mutableStateOf(false) }
     var selected by remember { mutableStateOf<JSONObject?>(null) }
     var deleting by remember { mutableStateOf<JSONObject?>(null) }
+    val picked = remember { mutableStateListOf<Long>() }
+    var confirmMany by remember { mutableStateOf(false) }
     fun reload() { notes = Store.load(ctx).objects() }
 
     val txt = rememberLauncherForActivityResult(OpenDocumentTree()) {
@@ -152,8 +156,15 @@ private fun Home(filter: Int, onFilter: (Int) -> Unit, open: (Long, Int) -> Unit
         .sortedByDescending { it.optLong("time") }
     val dates = remember { SimpleDateFormat("dd/MM/yy h.mm a", Locale.US) }
     BackHandler(searching) { searching = false; query = "" }
+    val selecting = picked.isNotEmpty() && !grid
+    BackHandler(selecting) { picked.clear() }
 
-    Scaffold(topBar = {
+    Scaffold(bottomBar = {
+        if (selecting) Row(Modifier.fillMaxWidth().background(Soft)
+            .windowInsetsPadding(WindowInsets.navigationBars).padding(12.dp)) {
+            Button({ confirmMany = true }, Modifier.fillMaxWidth()) { Text("Hapus (${picked.size})") }
+        }
+    }, topBar = {
         TopAppBar(title = { Text("Nex Note") }, colors = barColors(), actions = {
             Menu(R.drawable.i_add, "Catatan baru", Kinds.mapIndexed { i, k -> k to { open(System.currentTimeMillis(), i) } })
             Menu(R.drawable.i_folder, "Folder",
@@ -162,6 +173,7 @@ private fun Home(filter: Int, onFilter: (Int) -> Unit, open: (Long, Int) -> Unit
             Menu(R.drawable.i_more, "Menu", listOf(
                 (if (grid) "Tampilan list" else "Tampilan grid") to {
                     grid = !grid
+                    picked.clear()
                     prefs.edit().putBoolean("grid", grid).apply()
                 },
                 "Ekspor semua (.txt ke folder)" to { txt.launch(null) },
@@ -181,10 +193,21 @@ private fun Home(filter: Int, onFilter: (Int) -> Unit, open: (Long, Int) -> Unit
             LazyVerticalGrid(GridCells.Fixed(if (grid) 2 else 1), contentPadding = PaddingValues(gap),
                 horizontalArrangement = Arrangement.spacedBy(gap), verticalArrangement = Arrangement.spacedBy(gap)) {
                 items(shown, key = { it.getLong("id") }) { n ->
+                    val id = n.getLong("id")
+                    fun toggle() { if (id in picked) picked.remove(id) else picked.add(id) }
                     Column(Modifier.animateItem()
+                        .background(if (selecting && id in picked) Soft else Color.Transparent)
                         .then(if (grid) Modifier.border(1.dp, Line, MaterialTheme.shapes.medium) else Modifier)
-                        .combinedClickable(onClick = { open(n.getLong("id"), n.optInt("type")) },
-                            onLongClick = { selected = n })) {
+                        /* Geser ke kanan di mode list: pilih catatan dan masuk mode hapus. */
+                        .pointerInput(grid, id) {
+                            if (!grid) {
+                                var dx = 0f
+                                detectHorizontalDragGestures(onDragStart = { dx = 0f },
+                                    onDragEnd = { if (dx > 72.dp.toPx() && id !in picked) picked.add(id) }) { _, d -> dx += d }
+                            }
+                        }
+                        .combinedClickable(onClick = { if (selecting) toggle() else open(id, n.optInt("type")) },
+                            onLongClick = { if (selecting) toggle() else selected = n })) {
                         val date = dates.format(Date(n.optLong("time")))
                         if (grid) Column(Modifier.padding(10.dp)) {
                             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -196,7 +219,8 @@ private fun Home(filter: Int, onFilter: (Int) -> Unit, open: (Long, Int) -> Unit
                                 lineHeight = 18.sp, minLines = 4, maxLines = 4, overflow = TextOverflow.Ellipsis)
                             Text(date, Modifier.fillMaxWidth().padding(top = 6.dp), color = Sub, fontSize = 11.sp,
                                 textAlign = TextAlign.End)
-                        } else Row(Modifier.padding(14.dp)) {
+                        } else Row(Modifier.padding(14.dp), verticalAlignment = Alignment.CenterVertically) {
+                            if (selecting) Checkbox(id in picked, { toggle() }, Modifier.padding(end = 8.dp))
                             Icon(painterResource(R.drawable.i_note), null, Modifier.size(38.dp), tint = Blue)
                             Column(Modifier.padding(start = 14.dp)) {
                                 Text(Store.title(n), fontSize = 19.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
@@ -215,6 +239,17 @@ private fun Home(filter: Int, onFilter: (Int) -> Unit, open: (Long, Int) -> Unit
             confirmButton = { TextButton({ selected = null; ctx.share(Store.plain(n)) }) { Text("Bagikan") } },
             dismissButton = { TextButton({ selected = null; deleting = n }) { Text("Hapus") } })
     }
+    if (confirmMany) AlertDialog(onDismissRequest = { confirmMany = false },
+        text = { Text("Hapus ${picked.size} catatan?") },
+        confirmButton = {
+            TextButton({
+                val keep = JSONArray()
+                Store.load(ctx).objects().filter { it.getLong("id") !in picked }.forEach { keep.put(it) }
+                Store.save(ctx, keep)
+                picked.clear(); confirmMany = false; reload()
+            }) { Text("Hapus") }
+        },
+        dismissButton = { TextButton({ confirmMany = false }) { Text("Batal") } })
     deleting?.let { n ->
         Confirm({ deleting = null }) { Store.delete(ctx, n.getLong("id")); deleting = null; reload() }
     }
