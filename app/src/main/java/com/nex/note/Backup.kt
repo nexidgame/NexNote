@@ -5,6 +5,8 @@ import android.net.Uri
 import android.provider.DocumentsContract
 import android.widget.Toast
 import java.io.ByteArrayOutputStream
+import java.text.SimpleDateFormat
+import java.util.Locale
 import java.util.zip.ZipEntry
 import java.util.zip.ZipInputStream
 import java.util.zip.ZipOutputStream
@@ -21,6 +23,12 @@ fun safeName(s: String) = s.replace(Regex("[\\\\/:*?\"<>|\\n\\r]"), "_").trim().
 
 /* Isi file hanya isi catatan; judulnya jadi nama file.
    Baris checklist: [x] / [ ], durable checklist: (x) / ( ). */
+/* Nama file: judul + waktu dibuat (ddMMyyyyHHmm), mis. "Note 1 191220260800.txt". */
+private fun stampFormat() = SimpleDateFormat("ddMMyyyyHHmm", Locale.US).apply { isLenient = false }
+
+private fun fileName(n: JSONObject) =
+    safeName(Store.title(n)) + " " + stampFormat().format(java.util.Date(n.optLong("id")))
+
 private fun encode(n: JSONObject): String {
     val type = n.optInt("type")
     if (type == TEXT) return n.optString("body")
@@ -48,7 +56,7 @@ fun Context.exportFolder(tree: Uri?, notes: List<JSONObject>) {
         val dir = DocumentsContract.buildDocumentUriUsingTree(tree, DocumentsContract.getTreeDocumentId(tree))
         for (n in notes) {
             val file = DocumentsContract.createDocument(contentResolver, dir, "text/plain",
-                safeName(Store.title(n)) + ".txt")!!
+                fileName(n) + ".txt")!!
             contentResolver.openOutputStream(file, "wt")!!.use { it.write(encode(n).toByteArray()) }
         }
         toast("${notes.size} file tersimpan")
@@ -64,7 +72,7 @@ fun Context.exportZip(uri: Uri?, notes: List<JSONObject>) {
             ZipOutputStream(out).use { z ->
                 val used = HashSet<String>()
                 for (n in notes) {
-                    val base = safeName(Store.title(n))
+                    val base = fileName(n)
                     var name = base
                     var i = 2
                     while (!used.add(name.lowercase())) name = "$base (${i++})"
@@ -96,7 +104,9 @@ private fun Context.read(uri: Uri, name: String, found: MutableList<JSONObject>)
     val now = System.currentTimeMillis()
     fun add(bytes: ByteArray, file: String, time: Long) {
         val title = file.substringAfterLast('/').let { if (it.endsWith(".txt", true)) it.dropLast(4) else it }
-        found.add(decode(String(bytes), title, time))
+        val m = Regex("^(.+) (\\d{12})$").matchEntire(title)
+        val made = m?.let { runCatching { stampFormat().parse(it.groupValues[2])!!.time }.getOrNull() }
+        found.add(decode(String(bytes), if (made != null) m!!.groupValues[1] else title, made ?: time))
     }
     if (data.size > 1 && data[0] == 'P'.code.toByte() && data[1] == 'K'.code.toByte()) {
         var total = 0
@@ -146,11 +156,11 @@ private fun Context.importFiles(source: () -> List<Pair<Uri, String>>) {
         val all = Store.load(this)
         fun mark(n: JSONObject) = "${Store.title(n)}\u0000${n.optInt("type")}\u0000${encode(n)}"
         val known = all.objects().map { mark(it) }.toHashSet()
-        var id = now
         var count = 0
         for (n in found) if (known.add(mark(n))) {
+            var id = n.optLong("time", now)
             while (Store.find(all, id) >= 0) id++
-            all.put(n.put("id", id++))
+            all.put(n.put("id", id))
             count++
         }
         Store.save(this, all)
